@@ -18,6 +18,23 @@ declare module "fastify" {
 /** Usuario ficticio cuando AUTH_ENABLED=false (solo desarrollo local). */
 const USUARIO_LOCAL: AuthUser = { id: 0, usuario: "local", nombre: "Local", rol: "admin" };
 
+/**
+ * La app NUNCA responde 401: en el servidor, LiteSpeed agrega
+ * `WWW-Authenticate: Basic` (basic auth de cPanel) a todas las respuestas, y
+ * un 401 hace que el navegador vuelva a pedir esas credenciales. "Falta
+ * sesion" se responde como 403 con `code: SESION_REQUERIDA` para que el
+ * frontend lo distinga de "sin permiso" (`code: SIN_PERMISO`).
+ */
+export const SESION_REQUERIDA = "SESION_REQUERIDA";
+
+export function responderSesionRequerida(reply: FastifyReply) {
+  return reply.status(403).send({ error: "Sesión requerida", code: SESION_REQUERIDA });
+}
+
+export function responderSinPermiso(reply: FastifyReply) {
+  return reply.status(403).send({ error: "Acceso denegado", code: "SIN_PERMISO" });
+}
+
 const METODOS_QUE_MODIFICAN = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 export function leerToken(req: FastifyRequest): { token: string; via: "cookie" | "bearer" } | null {
@@ -86,12 +103,12 @@ export function registerAuth(app: FastifyInstance, prisma: PrismaClient): void {
     if (req.routeOptions.config.public) return;
 
     const credencial = leerToken(req);
-    if (!credencial) return reply.status(401).send({ error: "No autorizado" });
+    if (!credencial) return responderSesionRequerida(reply);
 
     const sesion = await buscarSesion(prisma, credencial.token);
     if (!sesion) {
       if (credencial.via === "cookie") clearSessionCookie(reply);
-      return reply.status(401).send({ error: "No autorizado" });
+      return responderSesionRequerida(reply);
     }
 
     if (
@@ -99,7 +116,7 @@ export function registerAuth(app: FastifyInstance, prisma: PrismaClient): void {
       METODOS_QUE_MODIFICAN.has(req.method) &&
       !origenValido(req)
     ) {
-      return reply.status(403).send({ error: "Acceso denegado" });
+      return responderSinPermiso(reply);
     }
 
     req.user = sesion.user;
@@ -111,7 +128,7 @@ export function registerAuth(app: FastifyInstance, prisma: PrismaClient): void {
 /** Hook para rutas restringidas a un rol. Se usa dentro de un plugin de rutas. */
 export function requireRole(rol: Rol) {
   return async (req: FastifyRequest, reply: FastifyReply) => {
-    if (!req.user) return reply.status(401).send({ error: "No autorizado" });
-    if (req.user.rol !== rol) return reply.status(403).send({ error: "Acceso denegado" });
+    if (!req.user) return responderSesionRequerida(reply);
+    if (req.user.rol !== rol) return responderSinPermiso(reply);
   };
 }

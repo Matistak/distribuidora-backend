@@ -18,10 +18,13 @@ import {
 } from "../auth/password.js";
 import {
   clearSessionCookie,
+  leerToken,
   origenValido,
+  responderSesionRequerida,
   setSessionCookie,
 } from "../auth/plugin.js";
 import {
+  buscarSesion,
   crearSesion,
   revocarSesion,
   revocarSesionesDeUsuario,
@@ -115,7 +118,7 @@ export async function authRoutes(app: FastifyInstance) {
         // Mismo costo que una verificacion real: no se revela si el usuario existe.
         await verifyPassword(password, await hashFalso());
         req.log.warn({ usuario, ip: req.ip }, "login fallido: usuario inexistente o inactivo");
-        return reply.status(401).send({ error: CREDENCIALES_INVALIDAS });
+        return reply.status(400).send({ error: CREDENCIALES_INVALIDAS });
       }
 
       if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
@@ -137,7 +140,7 @@ export async function authRoutes(app: FastifyInstance) {
           return reply.status(429).send({ error: CUENTA_BLOQUEADA });
         }
         req.log.warn({ usuario, ip: req.ip }, "login fallido: contraseña incorrecta");
-        return reply.status(401).send({ error: CREDENCIALES_INVALIDAS });
+        return reply.status(400).send({ error: CREDENCIALES_INVALIDAS });
       }
 
       await prisma.user.update({
@@ -149,14 +152,25 @@ export async function authRoutes(app: FastifyInstance) {
     },
   );
 
-  app.post("/api/auth/logout", async (req, reply) => {
-    if (req.sessionId) await revocarSesion(prisma, req.sessionId);
+  // Publico: cerrar sesion siempre "funciona", aunque la sesion ya no exista.
+  app.post("/api/auth/logout", { config: { public: true } }, async (req, reply) => {
+    const credencial = leerToken(req);
+    if (credencial && (credencial.via === "bearer" || origenValido(req))) {
+      const sesion = await buscarSesion(prisma, credencial.token);
+      if (sesion) await revocarSesion(prisma, sesion.sessionId);
+    }
     clearSessionCookie(reply);
     return reply.send({ ok: true });
   });
 
-  app.get("/api/auth/me", async (req, reply) => {
-    return reply.send({ user: req.user, authEnabled: authEnabled() });
+  // Publico: sin sesion responde `user: null` (200) en vez de un error, asi
+  // consultar "quien soy" nunca dispara el dialogo del basic auth.
+  app.get("/api/auth/me", { config: { public: true } }, async (req, reply) => {
+    if (!authEnabled()) return reply.send({ user: req.user, authEnabled: false });
+    const credencial = leerToken(req);
+    const sesion = credencial ? await buscarSesion(prisma, credencial.token) : null;
+    if (!sesion && credencial?.via === "cookie") clearSessionCookie(reply);
+    return reply.send({ user: sesion?.user ?? null, authEnabled: true });
   });
 
   app.post(
@@ -168,7 +182,7 @@ export async function authRoutes(app: FastifyInstance) {
       if (!req.user || req.user.id === 0) return reply.status(400).send({ error: "Sin usuario" });
 
       const user = await prisma.user.findUnique({ where: { id: req.user.id } });
-      if (!user) return reply.status(401).send({ error: "No autorizado" });
+      if (!user) return responderSesionRequerida(reply);
 
       if (!(await verifyPassword(parsed.data.actual, user.passwordHash))) {
         return reply.status(400).send({ error: "La contraseña actual no es correcta" });

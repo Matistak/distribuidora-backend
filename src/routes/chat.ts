@@ -51,7 +51,8 @@ function sendCodexError(reply: FastifyReply, error: unknown): void {
     return;
   }
   if (error instanceof CodexNotAuthenticatedError) {
-    reply.status(401).send({ error: error.message });
+    // 503 y no 401: un 401 dispararia el basic auth del servidor (ver auth/plugin.ts).
+    reply.status(503).send({ error: error.message });
     return;
   }
   if (error instanceof ModeloChatInvalidoError) {

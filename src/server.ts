@@ -85,7 +85,6 @@ async function ensureChatSchema() {
 
 const PUBLIC_ERROR_MESSAGES: Record<number, string> = {
   400: "Solicitud inválida",
-  401: "No autorizado",
   403: "Acceso denegado",
   404: "Recurso no encontrado",
   409: "Conflicto al procesar la solicitud",
