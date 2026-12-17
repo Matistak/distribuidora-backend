@@ -15,6 +15,8 @@ import {
   type ChatTurnControl,
 } from "../chat/chatStreamService.js";
 import { ventasMcpInfo, ventasMcpLaunchArgs } from "../mcp/ventasMcpConfig.js";
+import { allowedOrigins } from "../auth/config.js";
+import { requireRole } from "../auth/plugin.js";
 
 /**
  * Rutas del chat:
@@ -71,16 +73,14 @@ const MENSAJE_MAX_LENGTH = 20_000;
 
 /** CORS no se aplica despues de `reply.hijack()`, asi que se replica para SSE. */
 function sseCorsHeaders(origin: string | undefined): Record<string, string> {
-  const allowed =
-    process.env["CORS_ORIGIN"]?.split(",").map((value) => value.trim()).filter(Boolean) ?? ["*"];
-  if (!origin || (!allowed.includes("*") && !allowed.includes(origin))) return {};
-  return {
-    "Access-Control-Allow-Origin": allowed.includes("*") ? "*" : origin,
-    ...(allowed.includes("*") ? {} : { Vary: "Origin" }),
-  };
+  if (!origin || !allowedOrigins().includes(origin)) return {};
+  return { "Access-Control-Allow-Origin": origin, Vary: "Origin" };
 }
 
 export async function chatRoutes(app: FastifyInstance) {
+  // El chat ejecuta un agente en el servidor: solo administradores.
+  app.addHook("onRequest", requireRole("admin"));
+
   const codex = new CodexService({
     // Etapa 8: la resolucion del comando es cross-platform (PATH, Homebrew,
     // npm/scoop en Windows); `CODEX_CLI_COMMAND` sigue siendo un override.

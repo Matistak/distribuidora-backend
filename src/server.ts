@@ -1,10 +1,16 @@
 import "dotenv/config";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { bootstrap } from "./bootstrap.js";
 bootstrap();
 
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
+import cookie from "@fastify/cookie";
+import helmet from "@fastify/helmet";
+import rateLimit from "@fastify/rate-limit";
+import fastifyStatic from "@fastify/static";
 import { PrismaClient } from "@prisma/client";
 import { uploadRoutes } from "./routes/uploads.js";
 import { dashboardRoutes } from "./routes/dashboard.js";
@@ -13,6 +19,12 @@ import { vendedoresRoutes } from "./routes/vendedores.js";
 import { filtrosRoutes } from "./routes/filtros.js";
 import { clientesRoutes } from "./routes/clientes.js";
 import { chatRoutes } from "./routes/chat.js";
+import { authRoutes } from "./routes/auth.js";
+import { usuariosRoutes } from "./routes/usuarios.js";
+import { registerAuth } from "./auth/plugin.js";
+import { ensureAuthSchema } from "./auth/schema.js";
+import { limpiarVencidas } from "./auth/sessions.js";
+import { allowedOrigins, authEnabled, trustProxy } from "./auth/config.js";
 import { configureSqlite } from "./services/sqlitePerformance.js";
 import { runWeeklyBackup } from "./backups.js";
 import { diagnosticarOrigen } from "./services/ventasSource.js";
@@ -83,18 +95,60 @@ const PUBLIC_ERROR_MESSAGES: Record<number, string> = {
 };
 
 export async function buildApp() {
-  const app = Fastify({ logger: true });
+  const app = Fastify({
+    logger: {
+      // Nunca se loguean credenciales ni la cookie de sesion.
+      redact: ["req.headers.authorization", "req.headers.cookie", 'res.headers["set-cookie"]'],
+    },
+    // Detras de Passenger/cPanel la IP real llega en X-Forwarded-For.
+    trustProxy: trustProxy(),
+  });
 
   await configureSqlite(prisma);
   await ensureImportSchema();
   await ensureChatSchema();
+  await ensureAuthSchema(prisma);
 
-  const origins = process.env["CORS_ORIGIN"]?.split(",").map((s) => s.trim()).filter(Boolean) ?? ["*"];
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+        fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
+        imgSrc: ["'self'", "data:", "blob:"],
+        connectSrc: ["'self'"],
+        objectSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
+      },
+    },
+    // La app de escritorio consume la API desde otro origen; CORS decide quien puede leerla.
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+    referrerPolicy: { policy: "no-referrer" },
+  });
+
+  await app.register(cookie);
+  await app.register(rateLimit, {
+    global: false,
+    keyGenerator: (req) => req.ip ?? "desconocida",
+    errorResponseBuilder: () => ({
+      statusCode: 429,
+      error: "Demasiados intentos. Probá de nuevo en un minuto.",
+    }),
+  });
+
+  // Sin "*": solo la app de escritorio y Vite en desarrollo. En el servidor el
+  // front se sirve desde el mismo dominio, asi que no necesita CORS.
   await app.register(cors, {
-    origin: origins,
+    origin: allowedOrigins(),
+    credentials: false,
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
   });
+
+  registerAuth(app, prisma);
 
   await app.register(multipart, {
     limits: { fileSize: 50 * 1024 * 1024 },
@@ -118,10 +172,26 @@ export async function buildApp() {
     reply.status(statusCode).send({ error: message });
   });
 
-  app.setNotFoundHandler((_req, reply) => {
-    reply.status(404).send({ error: "Recurso no encontrado" });
+  // Despliegue web (cPanel): sirve el frontend compilado desde ./public-app
+  // (o WEB_ROOT). En escritorio y en desarrollo esa carpeta no existe y el
+  // backend solo expone la API.
+  const webRoot = process.env["WEB_ROOT"] || join(dirname(import.meta.dirname), "public-app");
+  const hasWeb = existsSync(join(webRoot, "index.html"));
+  if (hasWeb) {
+    await app.register(fastifyStatic, { root: webRoot, wildcard: false });
+  }
+
+  app.setNotFoundHandler((req, reply) => {
+    const path = req.url.split("?")[0] ?? "";
+    // Rutas del SPA (/ventas, /login, ...) devuelven index.html.
+    if (hasWeb && req.method === "GET" && !path.startsWith("/api/") && path !== "/health") {
+      return reply.type("text/html").sendFile("index.html");
+    }
+    return reply.status(404).send({ error: "Recurso no encontrado" });
   });
 
+  await app.register(authRoutes);
+  await app.register(usuariosRoutes);
   await app.register(uploadRoutes);
   await app.register(dashboardRoutes);
   await app.register(ventasRoutes);
@@ -162,12 +232,26 @@ async function start() {
   // Etapa 8: backup semanal del historial (conversaciones + ventas).
   await runWeeklyBackup(prisma);
 
+  // Sesiones vencidas: al arrancar y cada hora.
+  const limpiar = () =>
+    limpiarVencidas(prisma).catch((error: unknown) => app.log.warn({ error }, "limpieza de sesiones"));
+  await limpiar();
+  setInterval(limpiar, 60 * 60 * 1000).unref();
+
+  if (!authEnabled()) {
+    console.warn("\n  ⚠️  AUTH_ENABLED=false: la API NO pide login. Solo para desarrollo local.\n");
+  }
+
   const port = parseInt(process.env["PORT"] ?? "3001", 10);
 
   try {
     await app.listen({ port, host: "127.0.0.1" });
     console.log(`\n  🚀 Backend corriendo en http://localhost:${port}`);
     console.log(`  📋 Endpoints:`);
+    console.log(`     POST   /api/auth/login     — iniciar sesión`);
+    console.log(`     POST   /api/auth/logout    — cerrar sesión`);
+    console.log(`     GET    /api/auth/me        — usuario actual`);
+    console.log(`     GET    /api/usuarios       — gestión de usuarios (admin)`);
     console.log(`     POST   /api/uploads        — subir Excel`);
     console.log(`     GET    /api/uploads        — historial de cargas`);
     console.log(`     GET    /api/uploads/:id    — estado de carga`);

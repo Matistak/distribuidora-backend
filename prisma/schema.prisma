@@ -105,3 +105,32 @@ model ChatConversation {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }
+
+/// Usuarios del sistema. `rol`: "admin" | "vendedor".
+model User {
+  id             Int       @id @default(autoincrement())
+  usuario        String    @unique
+  nombre         String
+  passwordHash   String
+  rol            String
+  activo         Boolean   @default(true)
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  sessions       Session[]
+}
+
+/// Sesiones activas. `id` es el SHA-256 del token; el token nunca se guarda.
+model Session {
+  id         String   @id
+  userId     Int
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  expiresAt  DateTime
+  ip         String?
+  userAgent  String?
+
+  @@index([userId])
+}

@@ -16,6 +16,7 @@ import {
 } from "../services/ventaImporter.js";
 import { optimizeSqlite } from "../services/sqlitePerformance.js";
 import type { UploadHistorial, UploadResponse, VentaRow } from "../lib/types.js";
+import { requireRole } from "../auth/plugin.js";
 
 const cargaBaseSchema = z.object({
   desde: z.string().regex(/^\d{4}-\d{2}$/, "desde debe tener formato YYYY-MM"),
@@ -31,6 +32,9 @@ type ParsedCarga = {
 };
 
 export async function uploadRoutes(app: FastifyInstance) {
+  // Cargar o reemplazar ventas es solo para administradores.
+  app.addHook("onRequest", requireRole("admin"));
+
   /**
    * Persiste una carga (Excel o base externa) dentro de una sola transacción.
    * Es un reemplazo del rango: se borra todo lo que haya entre `rango.desde` y
