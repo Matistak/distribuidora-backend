@@ -27,5 +27,10 @@ El frontend compilado va en `public-app/` y lo sirve el propio backend
 - Variables en `.env`: no definir `AUTH_ENABLED=false` ni
   `AUTH_SETUP_ENABLED=true` en el servidor. `COOKIE_SECURE` queda en `true`
   (el sitio es HTTPS).
-- El basic auth de cPanel usa el header `Authorization: Basic`; por eso la web
-  usa la cookie de sesión y nunca manda `Authorization: Bearer`.
+- El basic auth de cPanel ("Password Protected Directories") se quitó el
+  2026-12-17: el acceso lo controla el login de la app. Si se vuelve a
+  activar, tener en cuenta que LiteSpeed agrega `WWW-Authenticate: Basic` a
+  todas las respuestas; por eso la app nunca responde 401 (el navegador
+  volvería a pedir el usuario del basic auth) y la web usa cookie, no
+  `Authorization: Bearer`.
+- Backup del `.htaccess` con basic auth: `~/deploy-backups/htaccess-20261217-181441`.
